@@ -284,27 +284,12 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             }
         }
     };
-    let first = list.first_use(placed as usize);
-    // Copied at the list's first use of the view and again after a write
-    // of the source in the list (its last use is then another than this
-    // read). The copy stands where the title reads the view: the source in
-    // a layout shaders read it in, which holds a copy's read
-    // (`crate::barriers`); the view's own texture is one the title does
-    // not track, in the common layout, which holds the copy's write.
     let keep_srv = crate::barriers::keep_srv_layout();
     let source_copy = crate::resource::host_side(source).map(|(copy, _)| copy);
-    let written = source_copy.as_ref().is_some_and(|copy| {
-        const SHADER_READ: u32 = 0x40 | 0x80;
-        let state = if keep_srv && copy.rest().is_none() { SHADER_READ } else { COPY_SOURCE };
-        list.uses(source, copy, state)
-    });
-    if !first && !written {
-        return true;
-    }
     // Bracket `source` to `LAYOUT_COPY_SOURCE` around the read when
-    // `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`. If this
-    // command list did not establish `source`'s layout, skip the copy rather
-    // than emit a guessed `LayoutBefore`.
+    // `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`. Check this
+    // before mutating `first_use` / `uses` so a skipped copy is never treated
+    // as up to date by later draws in the same list.
     let (to_copy, back_from_copy) = if let Some(copy) = &source_copy {
         match crate::barriers::bracket_in_list(list, copy, crate::barriers::ACCESS_COPY_SOURCE) {
             Some(pair) => pair,
@@ -313,6 +298,21 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     } else {
         (Vec::new(), Vec::new())
     };
+    let first = list.first_use(placed as usize);
+    // Copied at the list's first use of the view and again after a write
+    // of the source in the list (its last use is then another than this
+    // read). The copy stands where the title reads the view: the source in
+    // a layout shaders read it in, which holds a copy's read
+    // (`crate::barriers`); the view's own texture is one the title does
+    // not track, in the common layout, which holds the copy's write.
+    let written = source_copy.as_ref().is_some_and(|copy| {
+        const SHADER_READ: u32 = 0x40 | 0x80;
+        let state = if keep_srv && copy.rest().is_none() { SHADER_READ } else { COPY_SOURCE };
+        list.uses(source, copy, state)
+    });
+    if !first && !written {
+        return true;
+    }
     crate::list::uses(list, placed, COPY_DEST);
     let through = match plan.as_ref() {
         AliasPlan::Direct => {

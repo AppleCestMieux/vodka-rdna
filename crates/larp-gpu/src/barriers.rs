@@ -248,7 +248,8 @@ fn written_layout(layout: u32) -> bool {
 /// When on, `LAYOUT_SHADER_RESOURCE` is preserved instead of widened to
 /// `LAYOUT_GENERIC_READ | ACCESS_COPY_SOURCE`, keeping DCC/HTILE intact on
 /// RDNA while in-list layer copies bracket explicitly via [`bracket_in_list`]
-/// when the texture's layout is known from the command list's own entries.
+/// when the texture's layout is known from the command list's own entries
+/// (in-list copies whose source was transitioned in an earlier list are skipped).
 pub(crate) fn keep_srv_layout() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -517,10 +518,35 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
         0x4 => LAYOUT_RENDER_TARGET,
         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
-        0x40 | 0x80 | 0xc0 | 0xe0 if keep_srv_layout() && !depth => LAYOUT_SHADER_RESOURCE,
         _ => return None,
     };
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
+}
+
+/// Like [`read_first`], also bracketing subresource 0 from its exact in-list
+/// layout when `LARP_KEEP_SRV_LAYOUT=1` keeps it in a non-copy-source read
+/// layout (never guessing when the layout is not known from `list`).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn read_first_in_list(
+    list: &HostList,
+    texture: &crate::resource::HostTexture,
+    last: u32,
+    depth: bool,
+) -> Option<[Texture; 2]> {
+    if let Some(pair) = read_first(&texture.texture, last, depth) {
+        return Some(pair);
+    }
+    if !keep_srv_layout() || texture.rest().is_some() {
+        return None;
+    }
+    let layouts = list.layouts_for_read_copy(texture)?;
+    let layout = layouts
+        .into_iter()
+        .find_map(|(sub, layout)| (sub == WHOLE || sub == [0, 0, 0, 0, 0, 0]).then_some(layout))?;
+    if holds(layout, ACCESS_COPY_SOURCE) {
+        return None;
+    }
+    Some(around(&texture.texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
 }
 
 /// One `Barrier` call of the texture barriers `barriers` into `list`, a
