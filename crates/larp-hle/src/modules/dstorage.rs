@@ -500,11 +500,10 @@ fn total_ram_gib() -> Option<u64> {
 /// Unset `LARP_DSTORAGE_WORKERS` shares system RAM with concurrent host
 /// D3D12 pipeline compilation and DirectStorage staging. Bounding default
 /// decompression workers to `memory_cap(ram_gib)` (4 at <=16 GiB, 6 at <=24 GiB,
-/// 8 above or if unknown) and `cpu_cap` (half of logical threads, capped at 8)
-/// keeps decode concurrency responsive without oversubscribing memory or CPU.
-/// `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down, so 16/24/32/64 GiB
-/// hosts typically report 15/23/31/63 GiB) prevents thread/allocator pressure
-/// on high-core-count, 16–32 GiB PCs while workers run at
+/// 8 above or if unknown; `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30`
+/// down, so 16/24/32/64 GiB hosts typically report 15/23/31/63 GiB) and
+/// `cpu_cap` (half of logical threads, capped at 8) keeps decode concurrency
+/// responsive without oversubscribing memory or CPU while workers run at
 /// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `LARP_DSTORAGE_WORKERS` /
 /// `DARNER_DSTORAGE_WORKERS` stays uncapped by RAM (`clamp(1, 64)`).
 fn memory_cap(ram_gib: Option<u64>) -> usize {

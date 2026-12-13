@@ -291,8 +291,21 @@ mod tests {
         usage.waiting = 0;
         assert!(!usage.expired(11, 0));
         assert!(!usage.expired(12, 100));
-        assert!(!usage.expired(12, 100 + IDLE_MS - 1));
-        assert!(usage.expired(12, 100 + IDLE_MS));
+        let limit = idle_ms();
+        assert!(!usage.expired(12, 100 + limit - 1));
+        assert!(usage.expired(12, 100 + limit));
+    }
+
+    #[test]
+    fn parse_idle_ms_clamps_and_defaults() {
+        assert_eq!(parse_idle_ms(None), IDLE_MS);
+        assert_eq!(parse_idle_ms(Some("")), IDLE_MS);
+        assert_eq!(parse_idle_ms(Some("bogus")), IDLE_MS);
+        assert_eq!(parse_idle_ms(Some("0")), 1_000);
+        assert_eq!(parse_idle_ms(Some("500")), 1_000);
+        assert_eq!(parse_idle_ms(Some("5000")), 5_000);
+        assert_eq!(parse_idle_ms(Some(" 60000 ")), 60_000);
+        assert_eq!(parse_idle_ms(Some("9999999")), 600_000);
     }
 
     #[test]
