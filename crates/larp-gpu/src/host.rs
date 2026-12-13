@@ -17415,10 +17415,19 @@ fn resolve_layouts_for_read_copy(
     fallback_layout: u32,
 ) -> Vec<([u32; 6], u32)> {
     if in_list.is_empty() {
-        if !submitted.is_empty()
-            && submitted.iter().all(|&(_, l)| crate::barriers::is_read_layout(l))
-        {
-            return submitted.to_vec();
+        if !submitted.is_empty() {
+            if submitted.iter().all(|&(_, l)| crate::barriers::is_read_layout(l)) {
+                return submitted.to_vec();
+            }
+            if submitted.len() > 1 {
+                return submitted
+                    .iter()
+                    .map(|&(sub, l)| {
+                        let layout = if crate::barriers::is_read_layout(l) { l } else { fallback_layout };
+                        (sub, layout)
+                    })
+                    .collect();
+            }
         }
         return vec![(crate::barriers::WHOLE, fallback_layout)];
     }
@@ -17466,9 +17475,9 @@ fn resolve_layouts_for_read_copy(
                 *slot = layout;
             }
         } else {
-            for plane in sub[4]..(sub[4] + sub[5]).min(planes) {
-                for slice in sub[2]..(sub[2] + sub[3]).min(slices) {
-                    for mip in sub[0]..(sub[0] + sub[1]).min(mips) {
+            for plane in sub[4]..sub[4].saturating_add(sub[5]).min(planes) {
+                for slice in sub[2]..sub[2].saturating_add(sub[3]).min(slices) {
+                    for mip in sub[0]..sub[0].saturating_add(sub[1]).min(mips) {
                         let idx = (mip + slice * mips + plane * mips * slices) as usize;
                         if let Some(slot) = each.get_mut(idx) {
                             *slot = layout;

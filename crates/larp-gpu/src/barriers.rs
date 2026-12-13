@@ -240,6 +240,19 @@ fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
+/// Whether `LARP_KEEP_SRV_LAYOUT=1` is enabled (opt-in, default off).
+/// When on, `LAYOUT_SHADER_RESOURCE` is preserved instead of widened to
+/// `LAYOUT_GENERIC_READ | ACCESS_COPY_SOURCE`, keeping DCC/HTILE intact on
+/// RDNA while in-list layer copies bracket explicitly via [`bracket_in_list`].
+pub(crate) fn keep_srv_layout() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_KEEP_SRV_LAYOUT")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
 /// Whether `layout` is a read-only (or common) host layout, used when checking
 /// if a texture's last submitted layout already reflects a read state
 /// (ported from `larpcity/larp` #5502 / `VictoryX-dev/Revive` #110, GPL-3.0-or-later).
@@ -257,16 +270,30 @@ pub(crate) fn is_read_layout(layout: u32) -> bool {
             | LAYOUT_DIRECT_GENERIC_READ
             | 21
             | 22
+            | 24
+            | 25
+            | 27
+            | 28
     )
 }
 
 /// One side of a title texture entry on the host: the layout, access and
-/// sync of the title's `(layout, access, sync)`. `LAYOUT_SHADER_RESOURCE`,
-/// `LAYOUT_GENERIC_READ`, and `LAYOUT_DIRECT_GENERIC_READ` keep the title's
-/// exact layout/access/sync (preserving GPU DCC/HTILE compression); the two
-/// in-list layer copy readers (`dlssfg::dispatched` and `texture::alias`)
+/// sync of the title's `(layout, access, sync)`. By default
+/// `LAYOUT_SHADER_RESOURCE` widens to `LAYOUT_GENERIC_READ | ACCESS_COPY_SOURCE`;
+/// when `LARP_KEEP_SRV_LAYOUT=1` is set, the title's exact layout is kept
+/// (preserving GPU DCC/HTILE compression) and in-list layer copy readers
 /// bracket explicitly via [`bracket_in_list`] (`larpcity/larp` #5502).
 fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32, u32) {
+    side_with(layout, access, sync, depth_unordered, keep_srv_layout())
+}
+
+fn side_with(
+    layout: u32,
+    access: u32,
+    sync: u32,
+    depth_unordered: bool,
+    keep_srv: bool,
+) -> (u32, u32, u32) {
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)
     let with_copy = |sync: u32| if sync & SYNC_ALL != 0 || sync == SYNC_NONE { sync } else { sync | SYNC_COPY };
@@ -277,6 +304,14 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
                 (LAYOUT_COMMON, access, sync)
             } else {
                 (LAYOUT_COMMON, ACCESS_COMMON, with_copy(sync))
+            }
+        }
+        LAYOUT_SHADER_RESOURCE | LAYOUT_GENERIC_READ | LAYOUT_DIRECT_GENERIC_READ if !keep_srv => {
+            let layout = if layout == LAYOUT_SHADER_RESOURCE { LAYOUT_GENERIC_READ } else { layout };
+            if access != ACCESS_NO_ACCESS && access & ACCESS_SHADER_RESOURCE != 0 {
+                (layout, access | ACCESS_COPY_SOURCE, with_copy(sync))
+            } else {
+                (layout, access, sync)
             }
         }
         _ => (layout, access, sync),
@@ -452,27 +487,17 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
 }
 
 /// Diagnostics (the pass recorder's and the capture's copies inside a
-/// title list): the two barriers around a copy out of the first
-/// subresource of title texture `texture` where a command of the title's
-/// in the list just used it with legacy state `last`
-/// (`crate::host::HostList::last_use`), by the layout that use needs: a
-/// target's, an unordered access view's, a written depth plane's. None
-/// where the layout holds the copy's read: any use that reads the texture
-/// through a shader's view ([`side`]), and unordered access to a depth
-/// texture, which is its twin's. (Not told apart: a depth view that
-/// writes the stencil plane alone, which has the depth plane in a read
-/// layout; a depth view that writes no plane and is not sampled, whose
-/// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
 /// The texture barriers that bracket an in-list layer read/copy on `texture`
 /// inside a title command list `list` (`dlssfg::dispatched` or `texture::alias`)
-/// while preserving `LAYOUT_SHADER_RESOURCE` (`larpcity/larp` #5502, GPL-3.0-or-later).
+/// when `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`
+/// (`larpcity/larp` #5502, GPL-3.0-or-later).
 pub(crate) fn bracket_in_list(
     list: &HostList,
     texture: &crate::resource::HostTexture,
     fallback_layout: u32,
     access: u32,
 ) -> (Vec<Texture>, Vec<Texture>) {
-    if texture.rest().is_some() {
+    if !keep_srv_layout() || texture.rest().is_some() {
         return (Vec::new(), Vec::new());
     }
     let mut there = Vec::new();
@@ -490,13 +515,25 @@ pub(crate) fn bracket_in_list(
     (there, back)
 }
 
+/// Diagnostics (pass recorder, which records its copies directly into the
+/// title list): the two barriers around a copy out of the first
+/// subresource of title texture `texture` where a command of the title's
+/// in the list just used it with legacy state `last`
+/// (`crate::host::HostList::last_use`), by the layout that use needs: a
+/// target's, an unordered access view's, a written depth plane's. None
+/// where the layout holds the copy's read: any use that reads the texture
+/// through a shader's view ([`side`]), and unordered access to a depth
+/// texture, which is its twin's. (Not told apart: a depth view that
+/// writes the stencil plane alone, which has the depth plane in a read
+/// layout; a depth view that writes no plane and is not sampled, whose
+/// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
 #[cfg(feature = "diagnostics")]
 pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Option<[Texture; 2]> {
     let layout = match last {
         0x4 => LAYOUT_RENDER_TARGET,
         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
-        0x40 | 0x80 | 0xc0 => LAYOUT_SHADER_RESOURCE,
+        0x40 | 0x80 | 0xc0 | 0xe0 if keep_srv_layout() => LAYOUT_SHADER_RESOURCE,
         _ => return None,
     };
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
@@ -1740,9 +1777,10 @@ fn layout_holds(layout: u32) -> u32 {
         3 => 0x8,
         4 => 0x10 | 0x20,
         5 => 0x20,
-        // SHADER_RESOURCE keeps DCC/HTILE intact; layer copies bracket to
-        // COPY_SOURCE explicitly via `bracket` / `bracket_in_list`.
-        6 => SHADER,
+        // SHADER_RESOURCE widens to GENERIC_READ + COPY_SOURCE by default;
+        // with LARP_KEEP_SRV_LAYOUT=1 it keeps DCC/HTILE intact and brackets
+        // layer copies explicitly via `bracket` / `bracket_in_list`.
+        6 => if keep_srv_layout() { SHADER } else { SHADER | 0x800 },
         7 => 0x800,
         8 => 0x400,
         9 => 0x2000,
@@ -1755,7 +1793,7 @@ fn layout_holds(layout: u32) -> u32 {
         18 => SHADER | 0x400 | 0x800 | 0x8,
         19 => SHADER | 0x800 | 0x20 | 0x2000,
         20 => 0x8,
-        21 => SHADER,
+        21 => if keep_srv_layout() { SHADER } else { SHADER | 0x800 },
         22 => 0x800,
         23 => 0x400,
         _ => 0,
@@ -2427,7 +2465,7 @@ mod tests {
         }
         assert_eq!(
             side(LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE, false),
-            (LAYOUT_SHADER_RESOURCE, ACCESS_NO_ACCESS, SYNC_NONE)
+            (LAYOUT_GENERIC_READ, ACCESS_NO_ACCESS, SYNC_NONE)
         );
         assert_eq!(side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false), (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE));
     }
@@ -2435,16 +2473,22 @@ mod tests {
     #[test]
     fn shader_resource_layout_preserves_dcc_and_read_layout_classification() {
         const SYNC_PIXEL_SHADING: u32 = 0x10;
+        // Default (keep_srv=false) widens SHADER_RESOURCE to GENERIC_READ + COPY_SOURCE.
         assert_eq!(
-            side(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING, false),
+            side_with(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING, false, false),
+            (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE | ACCESS_COPY_SOURCE, SYNC_PIXEL_SHADING | SYNC_COPY),
+        );
+        // Opt-in (keep_srv=true) preserves SHADER_RESOURCE for DCC/HTILE compression.
+        assert_eq!(
+            side_with(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING, false, true),
             (LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_PIXEL_SHADING),
         );
         assert_eq!(
-            side(LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
+            side_with(LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false, true),
             (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
         );
         assert_eq!(
-            side(LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false),
+            side_with(LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false, true),
             (LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
         );
         for l in [
@@ -2456,6 +2500,10 @@ mod tests {
             LAYOUT_DIRECT_GENERIC_READ,
             21,
             22,
+            24,
+            25,
+            27,
+            28,
         ] {
             assert!(is_read_layout(l), "expected layout {l} to be a read layout");
         }
