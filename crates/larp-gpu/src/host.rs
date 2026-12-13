@@ -11811,6 +11811,33 @@ impl HostList {
         self.texture_writes.load(Ordering::Relaxed)
     }
 
+    /// Read-only check for [`crate::texture::alias`]: whether `placed` has not
+    /// been copied in this list yet or `source` was last used outside
+    /// `TEXTURE_READ`, without mutating `first_use` or `uses` bookkeeping.
+    pub(crate) fn needs_alias_copy(
+        &self,
+        placed: usize,
+        source: Option<&std::sync::Arc<crate::resource::HostTexture>>,
+    ) -> bool {
+        if !self.deferred().textures.contains(&placed) {
+            return true;
+        }
+        let Some(copy) = source else {
+            return false;
+        };
+        let copy_ptr = std::sync::Arc::as_ptr(copy) as usize;
+        let slot = used_lately_slot(copy_ptr);
+        if !cfg!(feature = "diagnostics")
+            && copy.rest().is_none()
+            && self.used_lately_copy[slot].load(Ordering::Relaxed) == copy_ptr
+            && use_class(self.used_lately_wanted[slot].load(Ordering::Relaxed)) == TEXTURE_READ
+        {
+            return false;
+        }
+        let named = self.named.lock().unwrap_or_else(|e| e.into_inner());
+        named.get(&copy_ptr).is_none_or(|n| n.last != TEXTURE_READ)
+    }
+
     /// Per-subresource host layouts of `copy` established by this command list's
     /// own entries, for bracketing an in-list layer copy read while keeping
     /// `LAYOUT_SHADER_RESOURCE` intact (`LARP_KEEP_SRV_LAYOUT=1`).

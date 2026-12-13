@@ -44,13 +44,14 @@
 //! - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE
 //!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
 //!   title's shaders read is one the layer's copies read too (frame
-//!   generation's copies of the upscaler's inputs, a cast view's copy),
-//!   with no barrier of the layer's. A list cannot bracket such a read
-//!   unless this list itself transitioned every subresource: otherwise it
-//!   does not know the layout a texture has at its start. Under opt-in
-//!   `LARP_KEEP_SRV_LAYOUT=1`, `SHADER_RESOURCE` is preserved and in-list
-//!   copies bracket only when the layout is known from the list's own
-//!   entries (skipping the copy otherwise).
+//!   generation's copies of the upscaler's inputs, a cast view's copy, the
+//!   diagnostics pass recorder), with no barrier of the layer's. A list
+//!   cannot bracket such a read unless this list itself transitioned every
+//!   subresource: otherwise it does not know the layout a texture has at its
+//!   start. Under opt-in `LARP_KEEP_SRV_LAYOUT=1`, `SHADER_RESOURCE` is
+//!   preserved and in-list copies (including the pass recorder) bracket only
+//!   when the layout is known from the list's own entries, skipping/refusing
+//!   the copy otherwise; any other unbracketed layer reader is not covered.
 //! - Layout 31, the back buffer handed to the display (state 22), becomes
 //!   the common layout with any access: the layer reads the frame from it
 //!   there (`crate::host` `present`).
@@ -473,21 +474,27 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
 /// when `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`
 /// (`larpcity/larp` #5502, GPL-3.0-or-later).
 ///
-/// Returns `None` when `LARP_KEEP_SRV_LAYOUT=1` is active and this command
-/// list has not established the layout of every subresource of `texture` —
-/// callers must skip the copy rather than emit a guessed `LayoutBefore`.
+/// Returns `Some((there, back, depth_read))` where `depth_read` is true when
+/// any subresource is in `LAYOUT_DEPTH_STENCIL_READ`. Returns `None` when
+/// `LARP_KEEP_SRV_LAYOUT=1` is active and this command list has not
+/// established the layout of every subresource of `texture` — callers must
+/// skip the copy rather than emit a guessed `LayoutBefore`.
 pub(crate) fn bracket_in_list(
     list: &HostList,
     texture: &crate::resource::HostTexture,
     access: u32,
-) -> Option<(Vec<Texture>, Vec<Texture>)> {
+) -> Option<(Vec<Texture>, Vec<Texture>, bool)> {
     if !keep_srv_layout() || texture.rest().is_some() {
-        return Some((Vec::new(), Vec::new()));
+        return Some((Vec::new(), Vec::new(), false));
     }
     let layouts = list.layouts_for_read_copy(texture)?;
     let mut there = Vec::new();
     let mut back = Vec::new();
+    let mut depth_read = false;
     for (sub, layout) in layouts {
+        if layout == LAYOUT_DEPTH_STENCIL_READ {
+            depth_read = true;
+        }
         if holds(layout, access) {
             continue;
         }
@@ -497,7 +504,7 @@ pub(crate) fn bracket_in_list(
     }
     #[cfg(feature = "diagnostics")]
     stats::add(stats::BRACKETS, there.len() as u64);
-    Some((there, back))
+    Some((there, back, depth_read))
 }
 
 /// Diagnostics (pass recorder, which records its copies directly into the
@@ -525,28 +532,33 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
 
 /// Like [`read_first`], also bracketing subresource 0 from its exact in-list
 /// layout when `LARP_KEEP_SRV_LAYOUT=1` keeps it in a non-copy-source read
-/// layout (never guessing when the layout is not known from `list`).
+/// layout.
+///
+/// Returns `Some(Some(pair))` when a bracket is needed, `Some(None)` when no
+/// bracket is needed, and `None` when `LARP_KEEP_SRV_LAYOUT=1` is active and
+/// subresource 0's layout is not known from `list` (caller must refuse/skip
+/// the copy rather than copy without a valid barrier).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn read_first_in_list(
     list: &HostList,
     texture: &crate::resource::HostTexture,
     last: u32,
     depth: bool,
-) -> Option<[Texture; 2]> {
+) -> Option<Option<[Texture; 2]>> {
     if let Some(pair) = read_first(&texture.texture, last, depth) {
-        return Some(pair);
+        return Some(Some(pair));
     }
     if !keep_srv_layout() || texture.rest().is_some() {
-        return None;
+        return Some(None);
     }
     let layouts = list.layouts_for_read_copy(texture)?;
     let layout = layouts
         .into_iter()
         .find_map(|(sub, layout)| (sub == WHOLE || sub == [0, 0, 0, 0, 0, 0]).then_some(layout))?;
     if holds(layout, ACCESS_COPY_SOURCE) {
-        return None;
+        return Some(None);
     }
-    Some(around(&texture.texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
+    Some(Some(around(&texture.texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE)))
 }
 
 /// One `Barrier` call of the texture barriers `barriers` into `list`, a

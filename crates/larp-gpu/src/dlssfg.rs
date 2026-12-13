@@ -688,9 +688,10 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         return;
     };
     const COPY_SOURCE: u32 = 0x800;
+    const DEPTH_READ: u32 = 0x20;
     const NON_PIXEL_SHADER_RESOURCE: u32 = 0x40;
     let keep_srv = crate::barriers::keep_srv_layout();
-    let (Some((mut to_copy, mut back_from_copy)), Some((v_to, v_back))) = (
+    let (Some((mut to_copy, mut back_from_copy, depth_is_dsr)), Some((v_to, v_back, vectors_is_dsr))) = (
         crate::barriers::bracket_in_list(list, &depth_copy, crate::barriers::ACCESS_COPY_SOURCE),
         crate::barriers::bracket_in_list(list, &vectors_copy, crate::barriers::ACCESS_COPY_SOURCE),
     ) else {
@@ -702,18 +703,26 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     to_copy.extend(v_to);
     back_from_copy.extend(v_back);
     // When `LARP_KEEP_SRV_LAYOUT=1`, title textures (`rest().is_none()`) are
-    // bracketed into `LAYOUT_COPY_SOURCE` below; report shader-read to `uses`
-    // so diagnostics match `LAYOUT_SHADER_RESOURCE`. Default path reports
-    // `COPY_SOURCE` unchanged.
+    // bracketed into `LAYOUT_COPY_SOURCE` below; report the matching read state
+    // (`DEPTH_READ` or `NON_PIXEL_SHADER_RESOURCE`) to `uses` so diagnostics
+    // match the actual layout. Default path reports `COPY_SOURCE` unchanged.
     list.uses(
         d.depth,
         &depth_copy,
-        if keep_srv && depth_copy.rest().is_none() { NON_PIXEL_SHADER_RESOURCE } else { COPY_SOURCE },
+        if keep_srv && depth_copy.rest().is_none() {
+            if depth_is_dsr { DEPTH_READ } else { NON_PIXEL_SHADER_RESOURCE }
+        } else {
+            COPY_SOURCE
+        },
     );
     list.uses(
         d.vectors,
         &vectors_copy,
-        if keep_srv && vectors_copy.rest().is_none() { NON_PIXEL_SHADER_RESOURCE } else { COPY_SOURCE },
+        if keep_srv && vectors_copy.rest().is_none() {
+            if vectors_is_dsr { DEPTH_READ } else { NON_PIXEL_SHADER_RESOURCE }
+        } else {
+            COPY_SOURCE
+        },
     );
     // SAFETY: an open host list; title textures are bracketed into a copy-source
     // layout when needed; our two copies rest in `INPUT_REST`.

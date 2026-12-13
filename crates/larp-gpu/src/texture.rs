@@ -286,17 +286,23 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     };
     let keep_srv = crate::barriers::keep_srv_layout();
     let source_copy = crate::resource::host_side(source).map(|(copy, _)| copy);
+    // Fast path: when `placed` was already copied in this list and `source`
+    // has not been written since, return without taking the `entries` lock or
+    // building brackets.
+    if !list.needs_alias_copy(placed as usize, source_copy.as_ref()) {
+        return true;
+    }
     // Bracket `source` to `LAYOUT_COPY_SOURCE` around the read when
     // `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`. Check this
     // before mutating `first_use` / `uses` so a skipped copy is never treated
     // as up to date by later draws in the same list.
-    let (to_copy, back_from_copy) = if let Some(copy) = &source_copy {
+    let (to_copy, back_from_copy, source_is_dsr) = if let Some(copy) = &source_copy {
         match crate::barriers::bracket_in_list(list, copy, crate::barriers::ACCESS_COPY_SOURCE) {
-            Some(pair) => pair,
+            Some(triple) => triple,
             None => return false,
         }
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), false)
     };
     let first = list.first_use(placed as usize);
     // Copied at the list's first use of the view and again after a write
@@ -306,8 +312,13 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // (`crate::barriers`); the view's own texture is one the title does
     // not track, in the common layout, which holds the copy's write.
     let written = source_copy.as_ref().is_some_and(|copy| {
+        const DEPTH_READ: u32 = 0x20;
         const SHADER_READ: u32 = 0x40 | 0x80;
-        let state = if keep_srv && copy.rest().is_none() { SHADER_READ } else { COPY_SOURCE };
+        let state = if keep_srv && copy.rest().is_none() {
+            if source_is_dsr { DEPTH_READ } else { SHADER_READ }
+        } else {
+            COPY_SOURCE
+        };
         list.uses(source, copy, state)
     });
     if !first && !written {
