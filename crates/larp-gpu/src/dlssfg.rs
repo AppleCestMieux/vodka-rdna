@@ -503,9 +503,6 @@ pub(crate) struct Dispatched {
     /// The title's depth and motion vector textures.
     pub depth: This,
     pub vectors: This,
-    /// The `FfxApiResourceState` reported by the title for `depth` and `vectors`.
-    pub depth_state: u32,
-    pub vectors_state: u32,
     pub render: [u32; 2],
     pub upscale: [u32; 2],
     pub vectors_scale: [f32; 2],
@@ -692,42 +689,32 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     };
     const COPY_SOURCE: u32 = 0x800;
     const NON_PIXEL_SHADER_RESOURCE: u32 = 0x40;
-    // Title textures (`rest().is_none()`) are bracketed into `LAYOUT_COPY_SOURCE`
-    // below; report the shader-read state so diagnostics layout checks match
-    // `LAYOUT_SHADER_RESOURCE` (`larpcity/larp` #5502).
+    let keep_srv = crate::barriers::keep_srv_layout();
+    let (Some((mut to_copy, mut back_from_copy)), Some((v_to, v_back))) = (
+        crate::barriers::bracket_in_list(list, &depth_copy, crate::barriers::ACCESS_COPY_SOURCE),
+        crate::barriers::bracket_in_list(list, &vectors_copy, crate::barriers::ACCESS_COPY_SOURCE),
+    ) else {
+        // Under `LARP_KEEP_SRV_LAYOUT=1`, skip the input copy when this list
+        // did not establish the layout of depth/vectors rather than guessing.
+        pending_input(title_list, None);
+        return;
+    };
+    to_copy.extend(v_to);
+    back_from_copy.extend(v_back);
+    // When `LARP_KEEP_SRV_LAYOUT=1`, title textures (`rest().is_none()`) are
+    // bracketed into `LAYOUT_COPY_SOURCE` below; report shader-read to `uses`
+    // so diagnostics match `LAYOUT_SHADER_RESOURCE`. Default path reports
+    // `COPY_SOURCE` unchanged.
     list.uses(
         d.depth,
         &depth_copy,
-        if depth_copy.rest().is_some() { COPY_SOURCE } else { NON_PIXEL_SHADER_RESOURCE },
+        if keep_srv && depth_copy.rest().is_none() { NON_PIXEL_SHADER_RESOURCE } else { COPY_SOURCE },
     );
     list.uses(
         d.vectors,
         &vectors_copy,
-        if vectors_copy.rest().is_some() { COPY_SOURCE } else { NON_PIXEL_SHADER_RESOURCE },
+        if keep_srv && vectors_copy.rest().is_none() { NON_PIXEL_SHADER_RESOURCE } else { COPY_SOURCE },
     );
-    let fallback_for = |title_res: This, ffx_state: u32| -> u32 {
-        let legacy = crate::fsr::legacy_state(ffx_state);
-        let title_layout = if ffx_state == 0 {
-            crate::barriers::LAYOUT_SHADER_RESOURCE
-        } else {
-            crate::barriers::state_layout(legacy)
-        };
-        crate::barriers::made_in(title_layout, crate::resource::depth_and_unordered(title_res))
-    };
-    let (mut to_copy, mut back_from_copy) = crate::barriers::bracket_in_list(
-        list,
-        &depth_copy,
-        fallback_for(d.depth, d.depth_state),
-        crate::barriers::ACCESS_COPY_SOURCE,
-    );
-    let (v_to, v_back) = crate::barriers::bracket_in_list(
-        list,
-        &vectors_copy,
-        fallback_for(d.vectors, d.vectors_state),
-        crate::barriers::ACCESS_COPY_SOURCE,
-    );
-    to_copy.extend(v_to);
-    back_from_copy.extend(v_back);
     // SAFETY: an open host list; title textures are bracketed into a copy-source
     // layout when needed; our two copies rest in `INPUT_REST`.
     unsafe {

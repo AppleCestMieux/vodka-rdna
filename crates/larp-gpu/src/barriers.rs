@@ -45,8 +45,12 @@
 //!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
 //!   title's shaders read is one the layer's copies read too (frame
 //!   generation's copies of the upscaler's inputs, a cast view's copy),
-//!   with no barrier of the layer's. A list cannot bracket such a read: it
-//!   does not know the layout a texture has at its start.
+//!   with no barrier of the layer's. A list cannot bracket such a read
+//!   unless this list itself transitioned every subresource: otherwise it
+//!   does not know the layout a texture has at its start. Under opt-in
+//!   `LARP_KEEP_SRV_LAYOUT=1`, `SHADER_RESOURCE` is preserved and in-list
+//!   copies bracket only when the layout is known from the list's own
+//!   entries (skipping the copy otherwise).
 //! - Layout 31, the back buffer handed to the display (state 22), becomes
 //!   the common layout with any access: the layer reads the frame from it
 //!   there (`crate::host` `present`).
@@ -243,7 +247,8 @@ fn written_layout(layout: u32) -> bool {
 /// Whether `LARP_KEEP_SRV_LAYOUT=1` is enabled (opt-in, default off).
 /// When on, `LAYOUT_SHADER_RESOURCE` is preserved instead of widened to
 /// `LAYOUT_GENERIC_READ | ACCESS_COPY_SOURCE`, keeping DCC/HTILE intact on
-/// RDNA while in-list layer copies bracket explicitly via [`bracket_in_list`].
+/// RDNA while in-list layer copies bracket explicitly via [`bracket_in_list`]
+/// when the texture's layout is known from the command list's own entries.
 pub(crate) fn keep_srv_layout() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -251,30 +256,6 @@ pub(crate) fn keep_srv_layout() -> bool {
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
     })
-}
-
-/// Whether `layout` is a read-only (or common) host layout, used when checking
-/// if a texture's last submitted layout already reflects a read state
-/// (ported from `larpcity/larp` #5502 / `VictoryX-dev/Revive` #110, GPL-3.0-or-later).
-pub(crate) fn is_read_layout(layout: u32) -> bool {
-    matches!(
-        layout,
-        LAYOUT_COMMON
-            | LAYOUT_GENERIC_READ
-            | LAYOUT_DEPTH_STENCIL_READ
-            | LAYOUT_SHADER_RESOURCE
-            | LAYOUT_COPY_SOURCE
-            | LAYOUT_RESOLVE_SOURCE
-            | LAYOUT_SHADING_RATE_SOURCE
-            | 18
-            | LAYOUT_DIRECT_GENERIC_READ
-            | 21
-            | 22
-            | 24
-            | 25
-            | 27
-            | 28
-    )
 }
 
 /// One side of a title texture entry on the host: the layout, access and
@@ -486,23 +467,26 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
     ]
 }
 
-/// Diagnostics (the pass recorder's and the capture's copies inside a
 /// The texture barriers that bracket an in-list layer read/copy on `texture`
 /// inside a title command list `list` (`dlssfg::dispatched` or `texture::alias`)
 /// when `LARP_KEEP_SRV_LAYOUT=1` preserves `LAYOUT_SHADER_RESOURCE`
 /// (`larpcity/larp` #5502, GPL-3.0-or-later).
+///
+/// Returns `None` when `LARP_KEEP_SRV_LAYOUT=1` is active and this command
+/// list has not established the layout of every subresource of `texture` —
+/// callers must skip the copy rather than emit a guessed `LayoutBefore`.
 pub(crate) fn bracket_in_list(
     list: &HostList,
     texture: &crate::resource::HostTexture,
-    fallback_layout: u32,
     access: u32,
-) -> (Vec<Texture>, Vec<Texture>) {
+) -> Option<(Vec<Texture>, Vec<Texture>)> {
     if !keep_srv_layout() || texture.rest().is_some() {
-        return (Vec::new(), Vec::new());
+        return Some((Vec::new(), Vec::new()));
     }
+    let layouts = list.layouts_for_read_copy(texture)?;
     let mut there = Vec::new();
     let mut back = Vec::new();
-    for (sub, layout) in list.layouts_for_read_copy(texture, fallback_layout) {
+    for (sub, layout) in layouts {
         if holds(layout, access) {
             continue;
         }
@@ -512,7 +496,7 @@ pub(crate) fn bracket_in_list(
     }
     #[cfg(feature = "diagnostics")]
     stats::add(stats::BRACKETS, there.len() as u64);
-    (there, back)
+    Some((there, back))
 }
 
 /// Diagnostics (pass recorder, which records its copies directly into the
@@ -533,7 +517,7 @@ pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Op
         0x4 => LAYOUT_RENDER_TARGET,
         0x8 if !depth => LAYOUT_UNORDERED_ACCESS,
         0x10 => LAYOUT_DEPTH_STENCIL_WRITE,
-        0x40 | 0x80 | 0xc0 | 0xe0 if keep_srv_layout() => LAYOUT_SHADER_RESOURCE,
+        0x40 | 0x80 | 0xc0 | 0xe0 if keep_srv_layout() && !depth => LAYOUT_SHADER_RESOURCE,
         _ => return None,
     };
     Some(around(texture, [0, 0, 0, 0, 0, 0], layout, ACCESS_COPY_SOURCE))
@@ -1793,7 +1777,7 @@ fn layout_holds(layout: u32) -> u32 {
         18 => SHADER | 0x400 | 0x800 | 0x8,
         19 => SHADER | 0x800 | 0x20 | 0x2000,
         20 => 0x8,
-        21 => if keep_srv_layout() { SHADER } else { SHADER | 0x800 },
+        21 => SHADER,
         22 => 0x800,
         23 => 0x400,
         _ => 0,
@@ -2471,7 +2455,7 @@ mod tests {
     }
 
     #[test]
-    fn shader_resource_layout_preserves_dcc_and_read_layout_classification() {
+    fn shader_resource_layout_preserves_dcc_when_opted_in_and_keeps_defaults() {
         const SYNC_PIXEL_SHADING: u32 = 0x10;
         // Default (keep_srv=false) widens SHADER_RESOURCE to GENERIC_READ + COPY_SOURCE.
         assert_eq!(
@@ -2491,33 +2475,13 @@ mod tests {
             side_with(LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING, false, true),
             (LAYOUT_DIRECT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_COMPUTE_SHADING),
         );
-        for l in [
-            LAYOUT_COMMON,
-            LAYOUT_GENERIC_READ,
-            LAYOUT_DEPTH_STENCIL_READ,
-            LAYOUT_SHADER_RESOURCE,
-            LAYOUT_COPY_SOURCE,
-            LAYOUT_DIRECT_GENERIC_READ,
-            21,
-            22,
-            24,
-            25,
-            27,
-            28,
-        ] {
-            assert!(is_read_layout(l), "expected layout {l} to be a read layout");
-        }
-        for l in [
-            LAYOUT_UNDEFINED,
-            LAYOUT_RENDER_TARGET,
-            LAYOUT_UNORDERED_ACCESS,
-            LAYOUT_DEPTH_STENCIL_WRITE,
-            LAYOUT_COPY_DEST,
-            LAYOUT_RESOLVE_DEST,
-            20,
-            23,
-        ] {
-            assert!(!is_read_layout(l), "expected layout {l} not to be a read layout");
+        // Default layout_holds for layout 21 (DIRECT_QUEUE_SHADER_RESOURCE) never includes COPY_SOURCE.
+        #[cfg(feature = "diagnostics")]
+        {
+            assert_eq!(layout_holds(21), 0x40 | 0x80);
+            if !keep_srv_layout() {
+                assert_eq!(layout_holds(6), 0x40 | 0x80 | 0x800);
+            }
         }
     }
 

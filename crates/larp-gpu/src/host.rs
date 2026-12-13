@@ -11811,14 +11811,17 @@ impl HostList {
         self.texture_writes.load(Ordering::Relaxed)
     }
 
-    /// Per-subresource host layouts of `copy` inside a title command list, for
-    /// bracketing an in-list layer copy read while keeping `LAYOUT_SHADER_RESOURCE`
-    /// intact (ported from `larpcity/larp` #5502 / `VictoryX-dev/Revive` #110).
+    /// Per-subresource host layouts of `copy` established by this command list's
+    /// own entries, for bracketing an in-list layer copy read while keeping
+    /// `LAYOUT_SHADER_RESOURCE` intact (`LARP_KEEP_SRV_LAYOUT=1`).
+    ///
+    /// Returns `None` if any subresource was not transitioned in this list
+    /// (its layout at execution time depends on submission order and cannot be
+    /// known at record time).
     pub(crate) fn layouts_for_read_copy(
         &self,
         copy: &crate::resource::HostTexture,
-        fallback_layout: u32,
-    ) -> Vec<([u32; 6], u32)> {
+    ) -> Option<Vec<([u32; 6], u32)>> {
         let in_list: Vec<([u32; 6], u32)> = {
             let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             entries
@@ -11827,10 +11830,7 @@ impl HostList {
                 .map(|(_, sub, stated)| (*sub, *stated))
                 .collect()
         };
-        let needs_submitted = in_list.is_empty()
-            || !(in_list[0].0[1] == 0 && in_list[0].0[0] == u32::MAX);
-        let submitted = if needs_submitted { copy.layouts() } else { Vec::new() };
-        resolve_layouts_for_read_copy(copy.shape(), &submitted, &in_list, fallback_layout)
+        resolve_layouts_for_read_copy(copy.shape(), &in_list)
     }
 
     /// Notes that this list recorded a ray-tracing traversal read so cross-queue
@@ -17406,56 +17406,25 @@ mod mips_retire_batch_tests {
     }
 }
 
-/// Pure subresource-layout resolver backing [`HostList::layouts_for_read_copy`]
-/// (ported from `larpcity/larp` #5502 / `VictoryX-dev/Revive` #110, GPL-3.0-or-later).
+/// Pure subresource-layout resolver backing [`HostList::layouts_for_read_copy`].
+///
+/// Only uses transitions recorded in this command list (`in_list`). Returns
+/// `None` whenever any subresource's layout was not established in this list so
+/// callers never emit an enhanced barrier with a guessed `LayoutBefore`.
 fn resolve_layouts_for_read_copy(
     shape: [u32; 3],
-    submitted: &[([u32; 6], u32)],
     in_list: &[([u32; 6], u32)],
-    fallback_layout: u32,
-) -> Vec<([u32; 6], u32)> {
+) -> Option<Vec<([u32; 6], u32)>> {
     if in_list.is_empty() {
-        if !submitted.is_empty() {
-            if submitted.iter().all(|&(_, l)| crate::barriers::is_read_layout(l)) {
-                return submitted.to_vec();
-            }
-            if submitted.len() > 1 {
-                return submitted
-                    .iter()
-                    .map(|&(sub, l)| {
-                        let layout = if crate::barriers::is_read_layout(l) { l } else { fallback_layout };
-                        (sub, layout)
-                    })
-                    .collect();
-            }
-        }
-        return vec![(crate::barriers::WHOLE, fallback_layout)];
+        return None;
     }
     let [mips, slices, planes] = shape;
-    let total = (mips * slices * planes) as usize;
-    let mut all: Option<u32> = None;
-    let mut each: Vec<u32> = Vec::new();
-    let starts_whole = in_list[0].0[1] == 0 && in_list[0].0[0] == u32::MAX;
-    if !starts_whole {
-        if submitted.len() == 1 && submitted[0].0 == crate::barriers::WHOLE {
-            let seed = if crate::barriers::is_read_layout(submitted[0].1) {
-                submitted[0].1
-            } else {
-                fallback_layout
-            };
-            all = Some(seed);
-        } else {
-            each = vec![fallback_layout; total];
-            for &(sub, l) in submitted {
-                if sub[1] == 0
-                    && (sub[0] as usize) < each.len()
-                    && crate::barriers::is_read_layout(l)
-                {
-                    each[sub[0] as usize] = l;
-                }
-            }
-        }
+    let total = mips.checked_mul(slices)?.checked_mul(planes)? as usize;
+    if total == 0 {
+        return None;
     }
+    let mut all: Option<u32> = None;
+    let mut each: Vec<Option<u32>> = Vec::new();
     for &(sub, layout) in in_list {
         if sub[1] == 0 && sub[0] == u32::MAX {
             all = Some(layout);
@@ -17463,16 +17432,15 @@ fn resolve_layouts_for_read_copy(
             continue;
         }
         if each.is_empty() {
-            let base = all.unwrap_or(fallback_layout);
-            if base == layout {
+            if all == Some(layout) {
                 continue;
             }
-            each = vec![base; total];
+            each = vec![all; total];
             all = None;
         }
         if sub[1] == 0 {
             if let Some(slot) = each.get_mut(sub[0] as usize) {
-                *slot = layout;
+                *slot = Some(layout);
             }
         } else {
             for plane in sub[4]..sub[4].saturating_add(sub[5]).min(planes) {
@@ -17480,7 +17448,7 @@ fn resolve_layouts_for_read_copy(
                     for mip in sub[0]..sub[0].saturating_add(sub[1]).min(mips) {
                         let idx = (mip + slice * mips + plane * mips * slices) as usize;
                         if let Some(slot) = each.get_mut(idx) {
-                            *slot = layout;
+                            *slot = Some(layout);
                         }
                     }
                 }
@@ -17488,65 +17456,69 @@ fn resolve_layouts_for_read_copy(
         }
     }
     if !each.is_empty() {
-        each.into_iter().enumerate().map(|(i, l)| ([i as u32, 0, 0, 0, 0, 0], l)).collect()
+        let resolved: Option<Vec<_>> = each
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| l.map(|layout| ([i as u32, 0, 0, 0, 0, 0], layout)))
+            .collect();
+        resolved
     } else {
-        vec![(crate::barriers::WHOLE, all.unwrap_or(fallback_layout))]
+        all.map(|layout| vec![(crate::barriers::WHOLE, layout)])
     }
 }
 
 #[cfg(test)]
 mod read_copy_layout_tests {
     use super::*;
-    use crate::barriers::{LAYOUT_COMMON, LAYOUT_COPY_SOURCE, LAYOUT_SHADER_RESOURCE, WHOLE};
+    use crate::barriers::{LAYOUT_COPY_SOURCE, LAYOUT_SHADER_RESOURCE, WHOLE};
 
     #[test]
-    fn layouts_for_read_copy_handles_submitted_and_in_list_transitions() {
+    fn layouts_for_read_copy_requires_known_in_list_transitions() {
         const LAYOUT_GENERIC_READ: u32 = 1;
-        const LAYOUT_RENDER_TARGET: u32 = 2;
-        const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
 
+        // No in-list transition: layout at execution time is unknown -> None.
+        assert_eq!(resolve_layouts_for_read_copy([1, 1, 1], &[]), None);
+
+        // Partial subresource transition without prior WHOLE -> None.
         assert_eq!(
-            resolve_layouts_for_read_copy([1, 1, 1], &[(WHOLE, LAYOUT_DIRECT_GENERIC_READ)], &[], LAYOUT_SHADER_RESOURCE),
-            vec![(WHOLE, LAYOUT_DIRECT_GENERIC_READ)],
+            resolve_layouts_for_read_copy([2, 1, 1], &[([0, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE)]),
+            None,
         );
+
+        // WHOLE transition establishes exact layout.
         assert_eq!(
-            resolve_layouts_for_read_copy([1, 1, 1], &[(WHOLE, LAYOUT_RENDER_TARGET)], &[], LAYOUT_SHADER_RESOURCE),
-            vec![(WHOLE, LAYOUT_SHADER_RESOURCE)],
+            resolve_layouts_for_read_copy([2, 1, 1], &[(WHOLE, LAYOUT_SHADER_RESOURCE)]),
+            Some(vec![(WHOLE, LAYOUT_SHADER_RESOURCE)]),
         );
-        assert_eq!(
-            resolve_layouts_for_read_copy(
-                [2, 1, 1],
-                &[(WHOLE, LAYOUT_RENDER_TARGET)],
-                &[(WHOLE, LAYOUT_SHADER_RESOURCE)],
-                LAYOUT_COMMON,
-            ),
-            vec![(WHOLE, LAYOUT_SHADER_RESOURCE)],
-        );
+
+        // WHOLE followed by subresource range yields exact per-subresource layouts.
         let range = [1, 1, 0, 2, 0, 1];
         assert_eq!(
             resolve_layouts_for_read_copy(
                 [2, 2, 1],
-                &[(WHOLE, LAYOUT_RENDER_TARGET)],
-                &[(range, LAYOUT_GENERIC_READ)],
-                LAYOUT_SHADER_RESOURCE,
+                &[(WHOLE, LAYOUT_SHADER_RESOURCE), (range, LAYOUT_GENERIC_READ)],
             ),
-            vec![
+            Some(vec![
                 ([0, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE),
                 ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
                 ([2, 0, 0, 0, 0, 0], LAYOUT_SHADER_RESOURCE),
                 ([3, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
-            ],
+            ]),
         );
-        let submitted = vec![
-            ([0, 0, 0, 0, 0, 0], LAYOUT_RENDER_TARGET),
-            ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
-        ];
+
+        // Every subresource transitioned individually yields exact layouts.
         assert_eq!(
-            resolve_layouts_for_read_copy([2, 1, 1], &submitted, &[([0, 0, 0, 0, 0, 0], LAYOUT_COPY_SOURCE)], LAYOUT_SHADER_RESOURCE),
-            vec![
+            resolve_layouts_for_read_copy(
+                [2, 1, 1],
+                &[
+                    ([0, 0, 0, 0, 0, 0], LAYOUT_COPY_SOURCE),
+                    ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
+                ],
+            ),
+            Some(vec![
                 ([0, 0, 0, 0, 0, 0], LAYOUT_COPY_SOURCE),
                 ([1, 0, 0, 0, 0, 0], LAYOUT_GENERIC_READ),
-            ],
+            ]),
         );
     }
 }
