@@ -280,7 +280,7 @@ pub(super) fn binding(key: &str) -> Option<(&'static str, &'static str)> {
         "DpadDown" => ("方向键下 (快捷导航)", "方向键下 / 快捷导航。"),
         "DpadLeft" => ("方向键左 (载具菜单)", "方向键左 / 载具菜单。"),
         "DpadRight" => ("方向键右 / 交互", "方向键右 / 场景交互 / 搭档菜单。"),
-        "Handbrake" => ("驾驶手刹 (A)", "开启键盘驾驶时的陆地载具手刹 (船只仍保留 Space=X 跳跃)。"),
+        "Handbrake" => ("驾驶手刹 (A)", "开启键盘驾驶时的陆地载具手刹 (船只仍保留 Space 跳跃)。"),
         "AircraftYawLeft" => ("飞机左偏航 (X)", "开启键盘驾驶时的飞行器左偏航 (Q 为偏航时 Space 触发 RB)。"),
         "AircraftYawRight" => ("飞机右偏航 (B)", "开启键盘驾驶时的飞行器右偏航 (默认 E；按 Delete 清除)。"),
         "Headlights" => ("载具车灯 (原生)", "原生 PC 车灯开关，不会触发低头 (需开启原生 PC 动作)。"),

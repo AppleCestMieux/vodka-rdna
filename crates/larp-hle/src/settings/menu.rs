@@ -67,8 +67,9 @@ enum ControlRow {
     WheelWeaponSwitch,
     PromptStyle,
     Bind(usize),
-    ResetDefaults,
+    ApplyStandardPreset,
     ApplyClassicPreset,
+    ResetDefaults,
 }
 
 fn control_rows() -> Vec<ControlRow> {
@@ -86,8 +87,9 @@ fn control_rows() -> Vec<ControlRow> {
     for i in 0..mnk::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
-    rows.push(ControlRow::ResetDefaults);
+    rows.push(ControlRow::ApplyStandardPreset);
     rows.push(ControlRow::ApplyClassicPreset);
+    rows.push(ControlRow::ResetDefaults);
     rows
 }
 
@@ -348,7 +350,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::SprintMode => mnk::SprintMode::ALL.len(),
         ControlRow::VehicleAutoCenter => 3,
         ControlRow::PromptStyle => mnk::PromptMode::ALL.len(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults | ControlRow::ApplyClassicPreset => 0,
+        ControlRow::Bind(_) | ControlRow::ApplyStandardPreset | ControlRow::ApplyClassicPreset | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -373,7 +375,7 @@ fn control_current_idx(row: ControlRow) -> usize {
             .iter()
             .position(|&m| m == mnk::prompt_mode())
             .unwrap_or(0),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults | ControlRow::ApplyClassicPreset => 0,
+        ControlRow::Bind(_) | ControlRow::ApplyStandardPreset | ControlRow::ApplyClassicPreset | ControlRow::ResetDefaults => 0,
     }
 }
 
@@ -409,7 +411,7 @@ fn control_choice_text(row: ControlRow, idx: usize) -> String {
             .unwrap_or_default()
             .as_str()
             .to_owned(),
-        ControlRow::Bind(_) | ControlRow::ResetDefaults | ControlRow::ApplyClassicPreset => String::new(),
+        ControlRow::Bind(_) | ControlRow::ApplyStandardPreset | ControlRow::ApplyClassicPreset | ControlRow::ResetDefaults => String::new(),
     }
 }
 
@@ -477,7 +479,7 @@ fn apply_control_choice(s: &mut State, row: ControlRow, idx: usize) {
                 format!("Prompts -> {} (next start, {})", mode.as_str(), file_label(&p))
             })
         }
-        ControlRow::Bind(_) | ControlRow::ResetDefaults | ControlRow::ApplyClassicPreset => return,
+        ControlRow::Bind(_) | ControlRow::ApplyStandardPreset | ControlRow::ApplyClassicPreset | ControlRow::ResetDefaults => return,
     };
     s.menu.note = Some(match res {
         Ok(msg) => msg,
@@ -528,33 +530,14 @@ fn act_on_controls(s: &mut State, act: u32) {
                 s.menu.rebind = Some(Rebind { control_idx: i, wait_release: true });
                 return;
             }
-            ControlRow::ResetDefaults => {
-                s.menu.note = Some(match mnk::reset_defaults() {
+            ControlRow::ApplyStandardPreset => {
+                s.menu.note = Some(match mnk::apply_layout_preset(false) {
                     Ok(p) => {
                         let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini");
                         if zh::enabled() {
-                            format!("已应用默认预设 (匹配游戏默认方案, {fname})。")
+                            format!("已切换为默认键位预设 (保留灵敏度与其他改键, {fname})。")
                         } else {
-                            format!("Applied Default (Standard) preset ({fname}).")
-                        }
-                    }
-                    Err(e) => {
-                        if zh::enabled() {
-                            format!("重置 bindings.ini 失败 ({e})。")
-                        } else {
-                            format!("Could not reset bindings.ini ({e}).")
-                        }
-                    }
-                });
-            }
-            ControlRow::ApplyClassicPreset => {
-                s.menu.note = Some(match mnk::reset_classic_preset() {
-                    Ok(p) => {
-                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini");
-                        if zh::enabled() {
-                            format!("已应用经典预设 (匹配游戏内 Classic 方案, {fname})。")
-                        } else {
-                            format!("Applied Classic preset ({fname}).")
+                            format!("Applied Default (Standard) layout preset ({fname}).")
                         }
                     }
                     Err(e) => {
@@ -562,6 +545,44 @@ fn act_on_controls(s: &mut State, act: u32) {
                             format!("写入 bindings.ini 失败 ({e})。")
                         } else {
                             format!("Could not update bindings.ini ({e}).")
+                        }
+                    }
+                });
+            }
+            ControlRow::ApplyClassicPreset => {
+                s.menu.note = Some(match mnk::apply_layout_preset(true) {
+                    Ok(p) => {
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini");
+                        if zh::enabled() {
+                            format!("已切换为经典键位预设 (保留灵敏度与其他改键, {fname})。")
+                        } else {
+                            format!("Applied Classic layout preset ({fname}).")
+                        }
+                    }
+                    Err(e) => {
+                        if zh::enabled() {
+                            format!("写入 bindings.ini 失败 ({e})。")
+                        } else {
+                            format!("Could not update bindings.ini ({e}).")
+                        }
+                    }
+                });
+            }
+            ControlRow::ResetDefaults => {
+                s.menu.note = Some(match mnk::reset_defaults() {
+                    Ok(p) => {
+                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("bindings.ini");
+                        if zh::enabled() {
+                            format!("已恢复全部默认键鼠控制 ({fname})。")
+                        } else {
+                            format!("Reset all controls to defaults ({fname}).")
+                        }
+                    }
+                    Err(e) => {
+                        if zh::enabled() {
+                            format!("重置 bindings.ini 失败 ({e})。")
+                        } else {
+                            format!("Could not reset bindings.ini ({e}).")
                         }
                     }
                 });
@@ -906,24 +927,34 @@ fn control_row_view(r: ControlRow) -> (&'static str, String, &'static str, &'sta
             };
             (label, mnk::format_binding(m.key), when_rebind, about)
         }
-        ControlRow::ResetDefaults => (
-            if is_zh { "重置为默认预设 (游戏默认方案)" } else { "Preset: Default (GTA VI Standard)" },
+        ControlRow::ApplyStandardPreset => (
+            if is_zh { "键位预设: 默认 (GTA VI 默认方案)" } else { "Preset: Default (GTA VI Standard)" },
             fmt_val("press Enter"),
             when_now,
             if is_zh {
-                "匹配 GTA VI 游戏默认控制方案：Shift 冲刺 (LS)、Space 跳跃 (A)、Ctrl 蹲伏 (B)、R 换弹 (X)、V/M 地图视角。"
+                "仅更新 A/B/X/LS/View/Sprint 匹配游戏默认方案 (保留灵敏度与其他设置)。"
             } else {
-                "Matches GTA VI's Default in-game scheme: Shift=Sprint (LS), Space=Jump (A), Ctrl=Crouch (B), R=Reload (X), V/M=View."
+                "Updates A/B/X/LS/View/Sprint for GTA VI Default (preserves sensitivity & other settings)."
             },
         ),
         ControlRow::ApplyClassicPreset => (
-            if is_zh { "切换为经典预设 (Classic 方案)" } else { "Preset: Classic (GTA V Style)" },
+            if is_zh { "键位预设: 经典 (Classic 方案)" } else { "Preset: Classic (GTA V Style)" },
             fmt_val("press Enter"),
             when_now,
             if is_zh {
-                "匹配游戏内 Classic 方案：Shift 冲刺 (A)、Space 跳跃 (X)、Ctrl 蹲伏 (LS)、R 换弹 (B)、V/M 地图视角。"
+                "仅更新 A/B/X/LS/View/Sprint 匹配游戏内 Classic 方案 (保留灵敏度与其他设置)。"
             } else {
-                "Matches GTA VI's in-game Classic scheme: Shift=Sprint (A), Space=Jump (X), Ctrl=Crouch (LS), R=Reload (B), V/M=View."
+                "Updates A/B/X/LS/View/Sprint for GTA VI Classic (preserves sensitivity & other settings)."
+            },
+        ),
+        ControlRow::ResetDefaults => (
+            if is_zh { "恢复全部默认控制设置" } else { "Reset all controls to defaults" },
+            fmt_val("press Enter"),
+            when_now,
+            if is_zh {
+                "将 bindings.ini 中的所有灵敏度、开关与按键绑定全部恢复为默认值。"
+            } else {
+                "Restore all sensitivity, toggle, and key binding values in bindings.ini to defaults."
             },
         ),
     }
