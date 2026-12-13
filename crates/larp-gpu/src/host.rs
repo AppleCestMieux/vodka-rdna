@@ -6091,30 +6091,8 @@ fn boost_mmcss_games() -> MmcssGuard {
 /// back twice. No one waits for the list to drain: the count of lists in
 /// the air ([`LATE_MOST`]) leaves landed lists out. It never ends; the
 /// process ends it.
-/// Raises the calling relay/lander thread to `THREAD_PRIORITY_ABOVE_NORMAL` so
-/// title worker bursts do not preempt flight landing and command-list recycling
-/// (`LARP_RELAY_PRIORITY=0` disables).
-fn raise_relay_priority() {
-    static ON: OnceLock<bool> = OnceLock::new();
-    let on = *ON.get_or_init(|| {
-        !std::env::var("LARP_RELAY_PRIORITY")
-            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-    });
-    if !on {
-        return;
-    }
-    // SAFETY: pseudo-handle is valid for the current thread.
-    unsafe {
-        let _ = windows_sys::Win32::System::Threading::SetThreadPriority(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_ABOVE_NORMAL,
-        );
-    }
-}
-
 fn lander() {
     frame_thread();
-    raise_relay_priority();
     let _mmcss = boost_mmcss_games();
     loop {
         let landed = {
@@ -6227,7 +6205,6 @@ struct RelayFetch {
 /// [`late_helper`].
 fn relay_worker() {
     frame_thread();
-    raise_relay_priority();
     let _mmcss = boost_mmcss_games();
     let Some(host) = host() else {
         return;

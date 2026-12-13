@@ -495,14 +495,13 @@ fn total_ram_gib() -> Option<u64> {
     None
 }
 
-/// Physical-RAM worker tiers matching `larp_gpu::pipeline::make::memory_cap`.
+/// Physical-RAM worker tiers for DirectStorage decompression workers.
 ///
 /// Unset `LARP_DSTORAGE_WORKERS` shares system RAM with concurrent host
-/// D3D12 pipeline compilation (~400–600 MiB working set per compile worker,
-/// capped by the same tiers) and DirectStorage staging (`STAGING` = 32 MiB
-/// default, plus per-worker decode allocations and thread stacks). Bounding
-/// default decompression workers to `memory_cap(ram_gib)` (4 at <=16 GiB,
-/// 6 at <=24 GiB, 12 at <=32 GiB, 16 at <=64 GiB, 24 above, 8 if unknown;
+/// D3D12 pipeline compilation and DirectStorage staging. Bounding default
+/// decompression workers to `memory_cap(ram_gib)` (4 at <=16 GiB, 6 at <=24 GiB,
+/// 8 above or if unknown) and `cpu_cap` (half of logical threads, capped at 8)
+/// keeps decode concurrency responsive without oversubscribing memory or CPU.
 /// `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down, so 16/24/32/64 GiB
 /// hosts typically report 15/23/31/63 GiB) prevents thread/allocator pressure
 /// on high-core-count, 16–32 GiB PCs while workers run at

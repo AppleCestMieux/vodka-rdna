@@ -547,58 +547,6 @@ pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -
     }
 }
 
-/// Opts the process out of Windows 11 EcoQoS / Efficiency Mode power
-/// throttling (`ProcessPowerThrottling`) so background scheduling heuristics do
-/// not park title or streaming threads onto low-power states.
-/// Set `LARP_ECOQOS=1` to keep the Windows default.
-/// Ported from VictoryX-dev/Revive#107 (GPL-3.0-or-later).
-pub fn opt_out_ecoqos() {
-    if std::env::var("LARP_ECOQOS")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
-    {
-        tracing::info!("power throttling: EcoQoS opt-out disabled (LARP_ECOQOS=1)");
-        return;
-    }
-    const PROCESS_POWER_THROTTLING: i32 = 4;
-    const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
-    const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 0x1;
-    #[repr(C)]
-    struct PowerThrottlingState {
-        version: u32,
-        control_mask: u32,
-        state_mask: u32,
-    }
-    type SetProcessInformationFn = extern "system" fn(*mut c_void, i32, *const c_void, u32) -> i32;
-    let kernel32 = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(b"kernel32.dll\0".as_ptr()) };
-    if kernel32.is_null() {
-        return;
-    }
-    let Some(proc_fn) = (unsafe {
-        windows_sys::Win32::System::LibraryLoader::GetProcAddress(kernel32, b"SetProcessInformation\0".as_ptr())
-    }) else {
-        return;
-    };
-    let state = PowerThrottlingState {
-        version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        control_mask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-        state_mask: 0,
-    };
-    // SAFETY: standard Win32 `SetProcessInformation(ProcessPowerThrottling)`.
-    let set_info: SetProcessInformationFn = unsafe { std::mem::transmute(proc_fn) };
-    let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
-    let ok = set_info(
-        process,
-        PROCESS_POWER_THROTTLING,
-        (&raw const state).cast(),
-        std::mem::size_of::<PowerThrottlingState>() as u32,
-    );
-    if ok != 0 {
-        tracing::info!("power throttling: opted out of Windows EcoQoS (LARP_ECOQOS=1 restores default)");
-    } else {
-        tracing::debug!("power throttling: SetProcessInformation(ProcessPowerThrottling) unsupported or refused");
-    }
-}
-
 fn host_cores() -> Result<[u64; CONSOLE_PROCESSORS], NoCores> {
     // (efficiency class, the core's processors)
     let found = classed_cores()?;

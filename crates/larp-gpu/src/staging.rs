@@ -38,15 +38,15 @@ const MAX_IDLE_ARENAS: usize = 4;
 /// churn during brief pauses; `LARP_STAGING_IDLE_MS` overrides).
 const IDLE_MS: u64 = 60_000;
 
+fn parse_idle_ms(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|ms| ms.clamp(1_000, 600_000))
+        .unwrap_or(IDLE_MS)
+}
+
 fn idle_ms() -> u64 {
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MS.get_or_init(|| {
-        std::env::var("LARP_STAGING_IDLE_MS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .map(|ms| ms.clamp(1_000, 600_000))
-            .unwrap_or(IDLE_MS)
-    })
+    *MS.get_or_init(|| parse_idle_ms(std::env::var("LARP_STAGING_IDLE_MS").ok().as_deref()))
 }
 
 /// Upload memory cut for one upload: the CPU writes the piece, and the
