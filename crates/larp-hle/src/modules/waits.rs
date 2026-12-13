@@ -43,20 +43,12 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
 /// Maximum spin window accepted from the environment.
 const MAX_WAIT_SPIN_US: u32 = 200;
 
-/// Logical-thread floor above which wait polling auto-enables at [`AUTO_WAIT_SPIN_US`].
-const AUTO_WAIT_SPIN_THREADS: usize = 12;
-const AUTO_WAIT_SPIN_US: u32 = 50;
-
 /// Poll cadence while the title's wait is in its short spin window.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_micros(1);
 
-/// Default spin window for a host with `logical_threads` hardware threads.
-fn default_wait_spin_us(logical_threads: usize) -> u32 {
-    if logical_threads >= AUTO_WAIT_SPIN_THREADS {
-        AUTO_WAIT_SPIN_US
-    } else {
-        0
-    }
+/// Opt-in by default (`0`); set `LARP_WAIT_SPIN_US=<us>` (e.g. `50`) to enable.
+fn default_wait_spin_us(_logical_threads: usize) -> u32 {
+    0
 }
 
 /// Parse the spin window, falling back to `default_us` when unset and 0 on malformed values.
@@ -76,35 +68,8 @@ fn parse_wait_spin_us(raw: Option<&str>, default_us: u32) -> u32 {
 fn wait_spin_us() -> u32 {
     static SPIN_US: OnceLock<u32> = OnceLock::new();
     *SPIN_US.get_or_init(|| {
-        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let default_us = default_wait_spin_us(logical);
         let raw = std::env::var("LARP_WAIT_SPIN_US").ok();
-        let requested = raw
-            .as_deref()
-            .and_then(|value| value.trim().parse::<u32>().ok());
-        let spin_us = parse_wait_spin_us(raw.as_deref(), default_us);
-
-        if let Some(requested) = requested {
-            if requested > MAX_WAIT_SPIN_US {
-                tracing::warn!(
-                    requested_us = requested,
-                    max_us = MAX_WAIT_SPIN_US,
-                    "LARP_WAIT_SPIN_US was clamped"
-                );
-            }
-        } else if raw.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-            tracing::warn!("invalid LARP_WAIT_SPIN_US; wait polling remains disabled");
-        }
-
-        if spin_us != 0 {
-            tracing::info!(
-                spin_us,
-                logical,
-                auto = raw.is_none(),
-                "title wait polling enabled (non-alertable single-object waits; LARP_WAIT_SPIN_US=0 disables)"
-            );
-        }
-        spin_us
+        parse_wait_spin_us(raw.as_deref(), default_wait_spin_us(0))
     })
 }
 
@@ -195,11 +160,10 @@ mod tests {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
 
     #[test]
-    fn spin_setting_is_adaptive_and_bounded() {
+    fn spin_setting_is_opt_in_and_bounded() {
         assert_eq!(default_wait_spin_us(8), 0);
-        assert_eq!(default_wait_spin_us(11), 0);
-        assert_eq!(default_wait_spin_us(12), 50);
-        assert_eq!(default_wait_spin_us(32), 50);
+        assert_eq!(default_wait_spin_us(12), 0);
+        assert_eq!(default_wait_spin_us(32), 0);
 
         assert_eq!(parse_wait_spin_us(None, 0), 0);
         assert_eq!(parse_wait_spin_us(None, 50), 50);
