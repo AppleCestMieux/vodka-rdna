@@ -23,6 +23,8 @@
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod fr;
+mod lang;
 mod menu;
 mod zh;
 
@@ -35,7 +37,7 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Tar
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
-    input_with_keys,
+    input_with_keys, menu_vk,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the

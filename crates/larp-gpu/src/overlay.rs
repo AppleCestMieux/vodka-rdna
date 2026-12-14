@@ -224,10 +224,12 @@ impl Look {
     }
 }
 
-/// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
-/// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
-/// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & orange) and overridable via `LARP_OVERLAY_THEME`.
+/// Theme palette for all in-game overlays (F9 performance HUD, settings
+/// menu, and pipeline compilation banner). Presets still mirror the VODKA
+/// launcher's CSS tokens (`launcher/src/theme.css`). With `LARP_OVERLAY_THEME`
+/// unset, the palette is **Miami**: backgrounds, PinkBrush and CyanBrush from
+/// Theme.xaml (BackgroundColor `#0B0A14`, PanelColor `#15122A`,
+/// PanelRaisedColor `#1E1A3A`, PinkColor `#FF4FA3`, CyanColor `#2FE0FF`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -357,6 +359,28 @@ impl OverlayPalette {
         danger: [0xff, 0xff, 0xff],
     };
 
+    /// Default overlay colours. Named brushes from Theme.xaml (read-only):
+    /// BackgroundColor, PanelColor, PanelRaisedColor, InputHoverBrush `#252046`,
+    /// TextColor, TextSecondaryColor, PinkBrush, CyanBrush, WarmColor.
+    /// `border` is LineColor `#2BFFFFFF` composited on PanelColor.
+    /// `fg_subtle` is TextSecondary darkened so dim rows stay distinct.
+    /// Theme.xaml has no danger brush; `danger` stays a readable pink-red.
+    const MIAMI: Self = Self {
+        bg: [0x0b, 0x0a, 0x14],
+        bg_elevated: [0x15, 0x12, 0x2a],
+        surface: [0x1e, 0x1a, 0x3a],
+        surface_hover: [0x25, 0x20, 0x46],
+        border: [0x3d, 0x3a, 0x4e],
+        border_strong: [0x2f, 0xe0, 0xff],
+        fg: [0xf5, 0xf3, 0xff],
+        fg_muted: [0xa7, 0xa3, 0xc2],
+        fg_subtle: [0x6e, 0x6a, 0x88],
+        accent: [0xff, 0x4f, 0xa3],
+        ok: [0x2f, 0xe0, 0xff],
+        warn: [0xff, 0xb5, 0x47],
+        danger: [0xff, 0x6b, 0x8a],
+    };
+
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "ember" => Some(Self::EMBER),
@@ -365,6 +389,7 @@ impl OverlayPalette {
             "zinc" => Some(Self::ZINC),
             "chalk" => Some(Self::CHALK),
             "ink" => Some(Self::INK),
+            "miami" => Some(Self::MIAMI),
             _ => None,
         }
     }
@@ -419,7 +444,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::EMBER)
+            .unwrap_or(OverlayPalette::MIAMI)
     })
 }
 
@@ -993,6 +1018,13 @@ mod theme_tests {
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
         assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
+        assert_eq!(OverlayPalette::parse("miami"), OverlayPalette::MIAMI);
+        assert_eq!(OverlayPalette::MIAMI.bg, [0x0b, 0x0a, 0x14]);
+        assert_eq!(OverlayPalette::MIAMI.bg_elevated, [0x15, 0x12, 0x2a]);
+        assert_eq!(OverlayPalette::MIAMI.surface, [0x1e, 0x1a, 0x3a]);
+        assert_eq!(OverlayPalette::MIAMI.accent, [0xff, 0x4f, 0xa3]);
+        assert_eq!(OverlayPalette::MIAMI.ok, [0x2f, 0xe0, 0xff]);
+        assert_eq!(OverlayPalette::MIAMI.border_strong, [0x2f, 0xe0, 0xff]);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

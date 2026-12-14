@@ -1,7 +1,8 @@
-//! The overlay's font: our own glyphs for the printable ASCII characters,
-//! five pixels wide and nine high (seven above the baseline, two below
-//! it), drawn here by hand. `#` is a pixel set; rows top to bottom, split
-//! by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
+//! The overlay's font: our own glyphs for the printable ASCII characters
+//! and the French marks the menu uses (é è ê à ç ô û ï, their capitals,
+//! « », and NBSP), five pixels wide and nine high (seven above the baseline,
+//! two below it), drawn here by hand. `#` is a pixel set; rows top to bottom,
+//! split by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
 //! rounds the diagonals.
 
 /// Glyphs from 0x20 (space) to 0x7E (tilde).
@@ -157,24 +158,57 @@ impl Glyph {
     }
 }
 
+/// Hand-drawn French marks. Same 5×9 `/`-split format as [`GLYPHS`].
+fn extra_pattern(c: char) -> Option<&'static str> {
+    Some(match c {
+        'é' => "...#./..#../.###./#...#/#####/#..../.###./...../.....",
+        'è' => ".#.../..#../.###./#...#/#####/#..../.###./...../.....",
+        'ê' => "..#../.#.#./.###./#...#/#####/#..../.###./...../.....",
+        'à' => ".#.../..#../.###./....#/.####/#...#/.####/...../.....",
+        'ç' => "...../...../.###./#..../#..../#...#/.###./..#../...#.",
+        'ô' => "..#../.#.#./.###./#...#/#...#/#...#/.###./...../.....",
+        'û' => "..#../.#.#./#...#/#...#/#...#/#..##/.##.#/...../.....",
+        'ï' => "#.#../...../.##../..#../..#../..#../.###./...../.....",
+        'É' => "...#./#####/#..../#..../####./#..../#..../#####/.....",
+        'È' => ".#.../#####/#..../#..../####./#..../#..../#####/.....",
+        'Ê' => "..#../.#.#./#####/#..../####./#..../#..../#####/.....",
+        'À' => ".#.../.###./#...#/#...#/#####/#...#/#...#/#...#/.....",
+        'Ç' => ".###./#...#/#..../#..../#..../#...#/.###./..#../...#.",
+        'Ô' => "..#../.#.#./.###./#...#/#...#/#...#/#...#/.###./.....",
+        'Û' => "..#../.#.#./#...#/#...#/#...#/#...#/#...#/.###./.....",
+        'Ï' => "#.#../...../.###./..#../..#../..#../..#../.###./.....",
+        '«' => "..#.#/.#.#./#.#../.#.#./..#.#/...../...../...../.....",
+        '»' => "#.#../.#.#./..#.#/.#.#./#.#../...../...../...../.....",
+        _ => return None,
+    })
+}
+
+fn pattern_bits(pattern: &str) -> [u8; HEIGHT] {
+    let mut out = [0u8; HEIGHT];
+    for (row, text) in pattern.split('/').enumerate().take(HEIGHT) {
+        out[row] = text.bytes().fold(0, |bits, b| (bits << 1) | u8::from(b == b'#'));
+    }
+    out
+}
+
+fn bitmap_char(c: char) -> bool {
+    (0x20..0x7F).contains(&(c as u32)) || c == '\u{00A0}' || extra_pattern(c).is_some()
+}
+
 /// The glyph of `c` as rows of bits (bit 4 the left column), a box for
-/// what the font does not have.
+/// what the font does not have. NBSP reuses the space glyph.
 fn rows(c: char) -> [u8; HEIGHT] {
+    if c == '\u{00A0}' {
+        return rows(' ');
+    }
+    if let Some(pattern) = extra_pattern(c) {
+        return pattern_bits(pattern);
+    }
     let code = c as u32;
     if !(0x20..0x7F).contains(&code) {
         return [0x1F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1F, 0, 0];
     }
-    let mut out = [0u8; HEIGHT];
-    for (row, text) in GLYPHS[(code - 0x20) as usize]
-        .split('/')
-        .enumerate()
-        .take(HEIGHT)
-    {
-        out[row] = text
-            .bytes()
-            .fold(0, |bits, b| (bits << 1) | u8::from(b == b'#'));
-    }
-    out
+    pattern_bits(GLYPHS[(code - 0x20) as usize])
 }
 
 /// The glyph of `c` smoothed to twice its size: `2 * HEIGHT` rows of
@@ -355,8 +389,8 @@ fn rasterize_gdi(_c: char) -> Option<Glyph> {
 }
 
 /// Returns the cached grayscale glyph bitmap for `c`: hand-drawn Scale2x for
-/// printable ASCII, or GDI-rasterized (e.g. Microsoft YaHei UI) for CJK and
-/// other Unicode characters.
+/// printable ASCII, French marks and NBSP, or GDI-rasterized (e.g. Microsoft
+/// YaHei UI) for CJK and other Unicode characters.
 pub(crate) fn glyph(c: char) -> std::sync::Arc<Glyph> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};
@@ -367,7 +401,7 @@ pub(crate) fn glyph(c: char) -> std::sync::Arc<Glyph> {
         return Arc::clone(hit);
     }
 
-    let made = if (0x20..0x7F).contains(&(c as u32)) {
+    let made = if bitmap_char(c) {
         let grid = ascii_glyph(c);
         let mut alpha = Vec::with_capacity(NARROW_W * GLYPH_H);
         for row in grid {
@@ -408,5 +442,25 @@ mod tests {
             g.alpha.iter().any(|&a| a > 128),
             "expected non-empty rasterized Chinese glyph"
         );
+    }
+
+    #[test]
+    fn french_marks_are_hand_drawn_and_narrow() {
+        for c in ['é', 'è', 'ê', 'à', 'ç', 'ô', 'û', 'ï', 'É', 'È', 'Ê', 'À', 'Ç', 'Ô', 'Û', 'Ï', '«', '»']
+        {
+            let pattern = extra_pattern(c).unwrap_or_else(|| panic!("{c} has no pattern"));
+            let rows: Vec<_> = pattern.split('/').collect();
+            assert_eq!(rows.len(), HEIGHT, "{c}");
+            assert!(rows.iter().all(|row| row.chars().count() == WIDTH), "{c} {pattern}");
+            assert_eq!(char_columns(c), 1, "{c}");
+            let g = glyph(c);
+            assert_eq!(g.width, NARROW_W, "{c}");
+            assert_eq!(g.height, GLYPH_H, "{c}");
+            assert!(g.alpha.iter().all(|&a| a == 0 || a == 255), "{c} looks antialiased, so it took the GDI path");
+            assert!(g.alpha.iter().any(|&a| a == 255), "{c} is empty");
+            assert_ne!(g.alpha.as_slice(), box_glyph().alpha.as_slice(), "{c} is the missing-glyph box");
+        }
+        assert_eq!(char_columns('\u{00A0}'), 1);
+        assert_eq!(glyph('\u{00A0}').alpha, glyph(' ').alpha);
     }
 }
