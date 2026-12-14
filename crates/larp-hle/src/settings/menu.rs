@@ -1,4 +1,4 @@
-//! The settings menu over the game: toggled with F10, driven by a pad's
+//! The settings menu over the game: toggled with `LARP_MENU_KEY` (default F4), driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
 //! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
 //! gives the buttons held at each of its polls). While it is open, and
@@ -47,6 +47,71 @@ const EFFECT_ROWS: usize = 2;
 const PAGES: [Page; 2] = [Page::Picture, Page::Untested];
 const CONTROLS_PAGE: usize = 2;
 const PAGE_COUNT: usize = 3;
+
+/// Shown on every settings-menu page. GPL-3.0 notice.
+const CREDITS: &str = "Basé sur vodka-rdna, VODKA et larp — GPL-3.0";
+
+/// Virtual-key of the settings menu. `LARP_MENU_KEY` accepts `F1`–`F24` or `0xNN`.
+/// Empty, unset, or unknown values use F4 (`VK_F4` = `0x73`). F4 is not another
+/// hotkey: F5–F9 stay on-foot, cursor, first person, vehicle camera, and the HUD.
+pub fn menu_vk() -> u8 {
+    static VK: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *VK.get_or_init(|| {
+        let spec = std::env::var("LARP_MENU_KEY").ok();
+        let vk = menu_vk_from_spec(spec.as_deref());
+        if spec.as_deref().is_some_and(|s| {
+            let t = s.trim();
+            !t.is_empty() && parse_menu_vk(t).is_none()
+        }) {
+            tracing::warn!(
+                key = spec.as_deref().unwrap_or(""),
+                "LARP_MENU_KEY is not F1-F24 or 0xNN; using F4"
+            );
+        }
+        vk
+    })
+}
+
+/// Label drawn in the menu hints (`F4` by default).
+pub(super) fn menu_key_label() -> String {
+    let vk = menu_vk();
+    if (0x70..=0x87).contains(&vk) {
+        format!("F{}", u16::from(vk) - 0x6F)
+    } else {
+        format!("0x{vk:02X}")
+    }
+}
+
+fn menu_vk_from_spec(spec: Option<&str>) -> u8 {
+    const DEFAULT: u8 = 0x73;
+    let Some(raw) = spec else {
+        return DEFAULT;
+    };
+    let name = raw.trim();
+    if name.is_empty() {
+        return DEFAULT;
+    }
+    parse_menu_vk(name).unwrap_or(DEFAULT)
+}
+
+fn parse_menu_vk(name: &str) -> Option<u8> {
+    let upper = name.trim().to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix('F') {
+        if let Ok(n) = rest.parse::<u8>() {
+            if (1..=24).contains(&n) {
+                return Some(0x6F + n);
+            }
+        }
+    }
+    if let Some(hex) = upper.strip_prefix("0X") {
+        return u8::from_str_radix(hex, 16).ok().filter(|v| (1..255).contains(v));
+    }
+    None
+}
+
+fn credits_row() -> Row {
+    row(Band::Plain, vec![span(1, CREDITS, Tone::Dim)])
+}
 
 const AIM_SENS_STEPS: &[f32] = &[
     0.0004, 0.0006, 0.0008, 0.0010, 0.0012, 0.0015, 0.0018, 0.0022, 0.0026, 0.0030, 0.0040, 0.0050,
@@ -205,7 +270,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0));
         if let Some(vk) = key_vk {
             mnk::set_capturing_rebind(false);
-            if vk == 0x79 /* VK_F10 */ {
+            if vk == menu_vk() {
                 close(s);
                 s.menu.held = held;
                 return true;
@@ -787,7 +852,7 @@ fn when_text(when: When) -> (&'static str, Tone) {
 
 fn title_bar(page: usize) -> Row {
     let is_zh = zh::enabled();
-    let heading = if is_zh { "设置" } else { "Settings" };
+    let heading = "Pomme d'API";
     let names = if is_zh {
         ["画面", "实验性", "控制"]
     } else {
@@ -1090,24 +1155,26 @@ fn show_controls(s: &State) {
     };
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
+    let key = menu_key_label();
     let hints = if s.menu.rebind.is_some() {
         if is_zh {
-            "按键盘或鼠标1-5键绑定   Esc 取消   Delete 清除"
+            "按键盘或鼠标1-5键绑定   Esc 取消   Delete 清除".to_owned()
         } else {
-            "Press key or Mouse1-5   Esc cancel   Delete clear"
+            "Press key or Mouse1-5   Esc cancel   Delete clear".to_owned()
         }
     } else if s.menu.edit.is_some() {
         if is_zh {
-            "左右键选择   A/Enter 确认   B/Esc 取消"
+            "左右键选择   A/Enter 确认   B/Esc 取消".to_owned()
         } else {
-            "Left/Right choose   A/Enter set   B/Esc cancel"
+            "Left/Right choose   A/Enter set   B/Esc cancel".to_owned()
         }
     } else if is_zh {
-        "上下移动  左右切页  Enter 修改/改键  Esc 关闭  F10 隐藏"
+        format!("上下移动  左右切页  Enter 修改/改键  Esc 关闭  {key} 隐藏")
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        format!("Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  {key} hide")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(credits_row());
     overlay::show(Panel { columns: COLUMNS, rows });
 }
 
@@ -1267,18 +1334,20 @@ fn show(s: &State) {
         );
     }
     rows.push(rule());
+    let key = menu_key_label();
     let hints = if s.menu.edit.is_some() {
         if is_zh {
-            "左右键选择   A/Enter 确认   B/Esc 取消"
+            "左右键选择   A/Enter 确认   B/Esc 取消".to_owned()
         } else {
-            "Left/Right choose   A/Enter set   B/Esc cancel"
+            "Left/Right choose   A/Enter set   B/Esc cancel".to_owned()
         }
     } else if is_zh {
-        "上下移动   左右切页   A/Enter 修改   B/Esc 关闭   F10 隐藏"
+        format!("上下移动   左右切页   A/Enter 修改   B/Esc 关闭   {key} 隐藏")
     } else {
-        "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide"
+        format!("Up/Down move   Left/Right page   A/Enter change   B/Esc close   {key} hide")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    rows.push(credits_row());
     overlay::show(Panel {
         columns: COLUMNS,
         rows,
@@ -1291,6 +1360,24 @@ mod tests {
 
     /// The screen effects' help texts carry their warnings: each is shown whole in the
     /// panel's rows for it, and each label fits before the value's column.
+    #[test]
+    fn menu_key_spec_defaults_to_f4_and_parses_function_keys() {
+        assert_eq!(menu_vk_from_spec(None), 0x73);
+        assert_eq!(menu_vk_from_spec(Some("")), 0x73);
+        assert_eq!(menu_vk_from_spec(Some("  ")), 0x73);
+        assert_eq!(menu_vk_from_spec(Some("nope")), 0x73);
+        assert_eq!(menu_vk_from_spec(Some("F4")), 0x73);
+        assert_eq!(menu_vk_from_spec(Some("f10")), 0x79);
+        assert_eq!(menu_vk_from_spec(Some("F24")), 0x87);
+        assert_eq!(parse_menu_vk("F0"), None);
+        assert_eq!(parse_menu_vk("F25"), None);
+        assert_eq!(parse_menu_vk("0x73"), Some(0x73));
+        assert_eq!(menu_vk_from_spec(Some("0x78")), 0x78);
+        let credits_w = overlay::display_width(CREDITS);
+        assert!(credits_w < usize::from(COLUMNS - 2), "credits too wide: {credits_w}");
+        assert!(overlay::display_width("Pomme d'API") < 20);
+    }
+
     #[test]
     fn the_screen_effects_help_fits_the_panel() {
         for key in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze"] {

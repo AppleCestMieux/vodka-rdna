@@ -424,9 +424,12 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// input the title gets a pad at rest and no keys.
 fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
-        (0x79, menu::TOGGLE),
+    // Menu key (`LARP_MENU_KEY`, default F4), F7, arrows, Enter, Escape, Tab,
+    // Page Up, Page Down. Alt+F4 stays a window close and does not toggle.
+    let menu_vk = menu::menu_vk();
+    let alt = keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5));
+    let keys_map: [(u8, u32); 11] = [
+        (menu_vk, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -448,9 +451,14 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         (LEFT_SHOULDER, menu::PREV_PAGE),
         (RIGHT_SHOULDER, menu::NEXT_PAGE),
     ];
-    let mut held = KEYS
+    let mut held = keys_map
         .iter()
-        .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
+        .filter(|(vk, action)| {
+            if *action == menu::TOGGLE && alt {
+                return false;
+            }
+            keys.iter().any(|k| k.virtual_key == *vk)
+        })
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
     // The left stick as a d-pad.

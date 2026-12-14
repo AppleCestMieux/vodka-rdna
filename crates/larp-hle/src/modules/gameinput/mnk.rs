@@ -361,7 +361,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
 ];
 
 const DEFAULT_BINDINGS_INI: &str = "\
-# Edit while the game is closed, or live via F10 -> Controls.
+# Edit while the game is closed, or live in the settings menu (F4, or LARP_MENU_KEY).
 # Default: GTA V style (Classic controller scheme: A = Sprint, X = Jump, LS = Crouch, B = Reload).
 # Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
 Sensitivity = 0.135
@@ -416,7 +416,7 @@ LookRight = L
 /// (LS = Sprint, A = Jump, B = Crouch, X = Reload).
 #[cfg(test)]
 const STANDARD_BINDINGS_INI: &str = "\
-# Edit while the game is closed, or live via F10 -> Controls.
+# Edit while the game is closed, or live in the settings menu (F4, or LARP_MENU_KEY).
 # Matches GTA VI's Default (Standard) in-game controller scheme.
 # Live hotkeys: F5 = on-foot mode, F6 = cursor lock, F8 = auto-center, [/] = AimSensitivity
 Sensitivity = 0.135
