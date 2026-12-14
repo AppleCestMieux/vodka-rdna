@@ -23,6 +23,8 @@
 //! the menu (`larp_game::settings::Setting::at_launch`).
 
 mod file;
+mod fr;
+mod lang;
 mod menu;
 mod zh;
 

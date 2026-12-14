@@ -1,46 +1,14 @@
-//! Simplified Chinese localization for the in-game F10 settings menu.
+//! Simplified Chinese strings for the in-game settings menu.
 //!
-//! Activated automatically when:
-//! 1. `LARP_OVERLAY_LANG` starts with `zh` (passed by the launcher from its UI language),
-//! 2. `LARP_GAME_LANGUAGE` starts with `zh` (when `LARP_OVERLAY_LANG` is unset), or
-//! 3. The host Windows user locale starts with `zh` (when neither override is set).
-
-use std::sync::OnceLock;
+//! Whether Chinese is the active language is decided in [`super::lang`], not here.
 
 use larp_game::settings::When;
 
-fn is_zh_tag(tag: &str) -> bool {
-    let t = tag.trim();
-    t.len() >= 2 && t[..2].eq_ignore_ascii_case("zh")
-}
-
-/// Returns `true` when the F10 menu should be displayed in Chinese.
+/// Returns `true` when the menu should be displayed in Chinese.
+/// The menu matches [`super::lang::Lang`] directly; this stays for callers that only need the old boolean.
+#[allow(dead_code)]
 pub(super) fn enabled() -> bool {
-    static ZH: OnceLock<bool> = OnceLock::new();
-    *ZH.get_or_init(|| {
-        if let Ok(val) = std::env::var("LARP_OVERLAY_LANG") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
-                return is_zh_tag(trimmed);
-            }
-        }
-        if let Some(locale) = crate::modules::kernel::game_language_override() {
-            return is_zh_tag(locale);
-        }
-        #[cfg(windows)]
-        {
-            let mut buf = [0u16; 85];
-            let len = crate::modules::kernel::GetUserDefaultLocaleName(
-                buf.as_mut_ptr(),
-                buf.len() as i32,
-            );
-            if len > 1 {
-                let locale = String::from_utf16_lossy(&buf[..(len as usize - 1)]);
-                return is_zh_tag(&locale);
-            }
-        }
-        false
-    })
+    super::lang::current() == super::lang::Lang::Zh
 }
 
 /// Translates a setting's `(label, about)` by its key.
